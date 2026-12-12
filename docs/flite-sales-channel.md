@@ -73,7 +73,7 @@ Mode comes from the owner `event.status` and the snapshot:
 | draft, ended, canceled, listing null, listing hidden, or `live` but not shown | `stop` |
 | `stop` or `hold` with no event mapping | `noop` (zero requests) |
 
-- `publish`: create (if unmapped) or update. Reads `/get-event-tickets-info` first. Sends `/update-event-properties` only for fields that differ. Reopens a remote ended event (`/update-event-end-toggle` ended=false). Uploads the flyer when Flite has none (`/update-event-flyer`, see Flyer). Remote tickets with no desired match get availability "hide" (a ticket the channel does not sell is hidden, never shown as unavailable). A desired ticket with availability "hide" is never created.
+- `publish`: create (if unmapped) or update. Reads `/get-event-tickets-info` first. Sends `/update-event-properties` only for fields that differ. Reopens a remote ended event (`/update-event-end-toggle` ended=false). Uploads the flyer when Flite has none (`/update-event-flyer`, see Flyer). Remote tickets with no desired match get availability "hide". The channel API (`channelTickets`) returns only the tickets the channel sells, that is the live and sold-out tickets its listing selects. So a Flite ticket with no match is one the channel stopped selling: the listing deselected it, or the event hid or disabled it. It is hidden, never shown as unavailable. A hidden ticket that the channel sells again is shown again.
 - `hold`: ticket capacity/availability updates only. No event update, end toggle or create. A ticket Flite has as "hide" stays hidden (hold has no ticket selection to go by).
 - `stop`: end toggle ended=true unless already ended, and availability "false" on each remote ticket not already "false" or "hide" (a hidden ticket stays hidden). No creates, no `/delete-*` calls, and no registrations except the event's `digest` label after a fully successful run.
 - An event-level conversion failure (no venue state/ZIP, no timezone) gives `event:null` plus an `errors` entry, and `sync-event` makes zero requests. Per-ticket problems (non-USD, donation) exclude that ticket and add an `errors` entry.
@@ -116,14 +116,7 @@ Per desired ticket, joined to the owner ticket by id:
 
 The key is omitted when owner capacity is absent. Availability is "true" for a live ticket, and "false" if sold out, capacity is 0, or `channelEvent.salesEnabled === false`.
 
-A ticket the channel does not sell gets availability "hide", so it is not on the Flite page at all, whatever its capacity or `salesEnabled`:
-- the channel ticket's status is anything but `live` or `sold-out`;
-- the owner ticket's status is `hidden`, `draft`, `archived`, `deleted` or `unavailable` (a ticket hidden or disabled on the source event never shows, even when the listing's ticket selection picks it); in `hold` this is the only rule;
-- the ticket is mapped to Flite but is not in the channel view (the listing's ticket selection leaves it out, or it was hidden at the source). The transformer adds it to the desired tickets with `fields: {}` and availability "hide". Unmapped ones are never added, so nothing hidden is created on Flite.
-
-These entries are part of the digest, so an event synced before the selection changed syncs again.
-
-Flite's own `capacity` is the total, including tickets it already sold. On update `sync-event` sends `max(desired, remote.sold)`, with availability "false" when desired ≤ remote.sold (a "hide" ticket stays "hide"). Flite never shrinks below what it has already sold.
+Flite's own `capacity` is the total, including tickets it already sold. On update `sync-event` sends `max(desired, remote.sold)`, with availability "false" when desired ≤ remote.sold (in `hold`, a "hide" ticket stays "hide"). Flite never shrinks below what it has already sold.
 
 ## Residual first-publish race
 
