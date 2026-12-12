@@ -2,6 +2,7 @@ import type { ActionDefinition } from "@w6w/types";
 import type { FliteEventWithTickets, FliteTicket } from "@cohost/flite-types";
 import { FliteClient } from "../lib/client.ts";
 import {
+  type DesiredAvailability,
   type DesiredState,
   type DesiredTicket,
   connectionEnv,
@@ -107,7 +108,8 @@ export default {
     if (mode === "stop") {
       if (!remote.isEventEnd) await attempt("end-event", eventId, { ended: true }, () => client.setEventEnded(eventId, true));
       for (const t of remote.tickets ?? []) {
-        if (t.availability !== "false") {
+        // A hidden ticket stays hidden: ending the event never puts it back on the page.
+        if (t.availability !== "false" && t.availability !== "hide") {
           await attempt("update-ticket", t._id, { availability: "false" }, () =>
             client.updateTicket(ticketProperties({ eventId, ticketId: t._id, availability: "false" })));
         }
@@ -142,6 +144,7 @@ export default {
       const want = byId.get(tp.ticketId)!;
       if (tp.fliteTicketId === undefined) {
         if (mode !== "publish") continue; // hold never creates
+        if (want.availability === "hide") continue; // a ticket the channel does not sell is never created
         await createTicket(client, desired, env, connectionId, eventId, want, out, attempt);
         continue;
       }
@@ -151,17 +154,18 @@ export default {
         out.errors.push(`ticket ${tp.ticketId}: mapped Flite ticket ${tp.fliteTicketId} not found on event ${eventId}`);
         continue;
       }
-      const body = ticketDiff(want, have);
+      const body = ticketDiff(want, have, mode);
       if (body) {
         await attempt("update-ticket", have._id, body, () =>
           client.updateTicket(ticketProperties({ eventId, ticketId: have._id, ...body })));
       }
     }
     if (mode === "publish") {
+      // A Flite ticket no desired ticket matches is one the channel does not sell: hidden, not shown as unavailable.
       for (const have of remote.tickets ?? []) {
-        if (matched.has(have._id) || have.availability === "false") continue;
-        await attempt("update-ticket", have._id, { availability: "false" }, () =>
-          client.updateTicket(ticketProperties({ eventId, ticketId: have._id, availability: "false" })));
+        if (matched.has(have._id) || have.availability === "hide") continue;
+        await attempt("update-ticket", have._id, { availability: "hide" }, () =>
+          client.updateTicket(ticketProperties({ eventId, ticketId: have._id, availability: "hide" })));
       }
     }
     const saved = out.errors.length === 0 && !flyerState.failed ? digestToSave(desired, plan.storedDigest) : undefined;
@@ -187,12 +191,16 @@ function diffEvent(want: Record<string, string>, remote: FliteEventWithTickets):
   return changed;
 }
 
-/** Capacity clamped to what is already sold; price/name/description only when changed. */
-function ticketDiff(want: DesiredTicket, have: FliteTicket): Record<string, unknown> | undefined {
+/**
+ * Capacity clamped to what is already sold; price/name/description only when changed. A hidden ticket
+ * stays hidden whatever its capacity, and hold (owner-only data, no ticket selection) never un-hides one.
+ */
+function ticketDiff(want: DesiredTicket, have: FliteTicket, mode: DesiredState["mode"]): Record<string, unknown> | undefined {
   const body: Record<string, unknown> = {};
-  let availability: "true" | "false" = want.availability;
+  let availability: DesiredAvailability = want.availability;
+  if (mode === "hold" && have.availability === "hide") availability = "hide";
   if (want.capacity !== undefined) {
-    if (want.capacity <= have.sold) availability = "false";
+    if (want.capacity <= have.sold && availability !== "hide") availability = "false";
     const capacity = Math.max(want.capacity, have.sold);
     if (capacity !== have.capacity) body.capacity = capacity;
   }
@@ -248,7 +256,10 @@ async function createPath(
   out.operations.push({ op: "create-event", target: eventId });
   // Registered first (the event, then its tickets); the digest is added below only if everything succeeded.
   const eventRegistration = out.registrations.push(registration(desired, env, connectionId, eventId)) - 1;
-  for (const want of desired.tickets) await createTicket(client, desired, env, connectionId, eventId, want, out, attempt);
+  for (const want of desired.tickets) {
+    if (want.availability === "hide") continue; // a ticket the channel does not sell is never created
+    await createTicket(client, desired, env, connectionId, eventId, want, out, attempt);
+  }
   const saved = out.errors.length === 0 && !flyerState.failed ? digestToSave(desired, undefined) : undefined;
   if (saved !== undefined) out.registrations[eventRegistration] = registration(desired, env, connectionId, eventId, undefined, saved);
   return out;

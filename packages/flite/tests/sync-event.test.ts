@@ -225,7 +225,8 @@ test("publish diff: reopen first, only changed event fields, clamped capacity, u
   assert.deepEqual(body(requests[2]), { eventId: "fe1", eventName: "Show" });
   // sold = 5 > desired 3: capacity clamped to 5, availability "false", name changed, price untouched
   assert.deepEqual(body(requests[3]), { eventId: "fe1", ticketId: "ft1", ticketName: "VIP", capacity: 5, availability: "false" });
-  assert.deepEqual(body(requests[4]), { eventId: "fe1", ticketId: "ft2", availability: "false" });
+  // a remote ticket the channel no longer sells is hidden, not shown as unavailable
+  assert.deepEqual(body(requests[4]), { eventId: "fe1", ticketId: "ft2", availability: "hide" });
   assert.equal(out.errors.length, 0);
   // stored listingId L2 equals desired: no relabel
   assert.deepEqual(out.registrations, []);
@@ -582,4 +583,74 @@ test("create path: digest on the event registration only when every ticket and t
   const nd = context([{ success: true, data: { _id: "fe9" } }, { success: true, data: { _id: "ft9" } }], true);
   const d = await syncEvent.execute({ desired: fresh({ digest: undefined }) }, nd.ctx);
   assert.equal(d.registrations[0].labels.digest, undefined);
+});
+
+// ---- tickets the channel does not sell are hidden on Flite, never shown as unavailable ----
+const hideTkt = (id: string) => ({ ticketId: id, ticketUrn: `urn:1:co_1:cohost-falcon:/events/ev_1/tickets/${id}`, fields: {}, availability: "hide" as const });
+
+test("publish: a remote ticket no desired ticket matches is hidden; one already hidden is left alone", async () => {
+  const { ctx, requests } = context([
+    remoteEvent({}, [remoteTicket("ft1"), remoteTicket("ft2"), remoteTicket("ft3", { availability: "hide" }), remoteTicket("ft4", { availability: "false" })]),
+    { success: true, data: {} }, { success: true, data: {} },
+  ], true);
+  const out = await syncEvent.execute({ desired: mapped() }, ctx);
+  assert.deepEqual(paths(requests), ["/get-event-tickets-info", "/update-ticket-properties", "/update-ticket-properties"]);
+  assert.deepEqual(body(requests[1]), { eventId: "fe1", ticketId: "ft2", availability: "hide" });
+  assert.deepEqual(body(requests[2]), { eventId: "fe1", ticketId: "ft4", availability: "hide" });
+  assert.equal(out.errors.length, 0);
+});
+
+test("publish: a mapped ticket the listing stopped selling is hidden, even when it is sold past its capacity", async () => {
+  const { ctx, requests } = context([
+    remoteEvent({}, [remoteTicket("ft1"), remoteTicket("ft2", { capacity: 50, sold: 60 })]),
+    { success: true, data: {} },
+  ], true);
+  const d = mapped({
+    tickets: [tkt("t1"), { ...hideTkt("t2"), capacity: 10 }],
+    mappings: { event: [rec("fe1", { listingId: "L2" })], tickets: {
+      t1: [rec("ft1", { eventId: "fe1", listingId: "L2" })], t2: [rec("ft2", { eventId: "fe1", listingId: "L2" })],
+    } },
+  });
+  await syncEvent.execute({ desired: d }, ctx);
+  assert.deepEqual(paths(requests), ["/get-event-tickets-info", "/update-ticket-properties"]);
+  assert.deepEqual(body(requests[1]), { eventId: "fe1", ticketId: "ft2", capacity: 60, availability: "hide" });
+});
+
+test("a hidden desired ticket with no Flite ticket is never created: mapped event or create path", async () => {
+  const onMapped = context([remoteEvent({}, [remoteTicket("ft1")])], true);
+  await syncEvent.execute({ desired: mapped({ tickets: [tkt("t1"), hideTkt("t2")] }) }, onMapped.ctx);
+  assert.deepEqual(paths(onMapped.requests), ["/get-event-tickets-info"]);
+
+  const created = context([{ success: true, data: { _id: "fe9" } }, { success: true, data: { _id: "ft9" } }], true);
+  const out = await syncEvent.execute({ desired: desired({ event: evFields, tickets: [tkt("t1"), hideTkt("t2")] }) }, created.ctx);
+  assert.deepEqual(paths(created.requests).map((p) => p.split("/").pop()), ["create-event-partner", "create-new-ticket"]);
+  assert.equal(out.errors.length, 0);
+  assert.equal(out.registrations.filter((r) => r.labels.kind === "ticket").length, 1);
+});
+
+test("stop: a ticket hidden on Flite stays hidden", async () => {
+  const { ctx, requests } = context([
+    remoteEvent({ isEventEnd: true }, [remoteTicket("ft1"), remoteTicket("ft2", { availability: "hide" })]),
+    { success: true, data: {} },
+  ], true);
+  await syncEvent.execute({ desired: mapped({ mode: "stop" }) }, ctx);
+  assert.deepEqual(paths(requests), ["/get-event-tickets-info", "/update-ticket-properties"]);
+  assert.deepEqual(body(requests[1]), { eventId: "fe1", ticketId: "ft1", availability: "false" });
+});
+
+test("hold: a ticket hidden on Flite stays hidden; a hidden desired ticket is hidden", async () => {
+  const { ctx, requests } = context([
+    remoteEvent({}, [remoteTicket("ft1", { availability: "hide" }), remoteTicket("ft2")]),
+    { success: true, data: {} },
+  ], true);
+  const d = mapped({
+    mode: "hold",
+    tickets: [tkt("t1", { fields: {} }), { ...hideTkt("t2"), capacity: 50 }],
+    mappings: { event: [rec("fe1", { listingId: "L2" })], tickets: {
+      t1: [rec("ft1", { eventId: "fe1", listingId: "L2" })], t2: [rec("ft2", { eventId: "fe1", listingId: "L2" })],
+    } },
+  });
+  await syncEvent.execute({ desired: d }, ctx);
+  assert.deepEqual(paths(requests), ["/get-event-tickets-info", "/update-ticket-properties"]);
+  assert.deepEqual(body(requests[1]), { eventId: "fe1", ticketId: "ft2", availability: "hide" });
 });

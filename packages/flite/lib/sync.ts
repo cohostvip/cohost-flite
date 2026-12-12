@@ -15,11 +15,14 @@ export interface MappingRecord {
   [key: string]: unknown;
 }
 
+/** "true" sells, "false" shows the ticket as unavailable, "hide" keeps it off Flite (the channel does not sell it). */
+export type DesiredAvailability = "true" | "false" | "hide";
+
 export interface DesiredTicket {
   ticketId: string;
   ticketUrn: string;
   fields: Record<string, unknown>;
-  availability: "true" | "false";
+  availability: DesiredAvailability;
   capacity?: number;
 }
 
