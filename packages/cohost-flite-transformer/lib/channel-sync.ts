@@ -40,18 +40,12 @@ export interface DesiredLabels {
   listingId: string;
 }
 
-/**
- * Flite ticket availability: "true" sells, "false" shows the ticket as unavailable (sold out, sales
- * paused), "hide" keeps it off the Flite page (a ticket the channel does not sell).
- */
-export type DesiredAvailability = "true" | "false" | "hide";
-
 export interface DesiredTicket {
   ticketId: string;
   ticketUrn: string;
   /** Flite create/update body fields (name, price, capacity, availability…). */
   fields: Record<string, unknown>;
-  availability: DesiredAvailability;
+  availability: "true" | "false";
   capacity?: number;
 }
 
@@ -196,10 +190,6 @@ function flyerUrl(snapshot: ChannelSnapshot): string | null {
   return null;
 }
 
-/** Source-event ticket statuses a channel never shows, whatever the listing's ticket selection says. */
-const DISABLED = new Set(["hidden", "draft", "archived", "deleted", "unavailable"]);
-const disabled = (ticket: Rec | undefined) => DISABLED.has(str(ticket?.status));
-
 function remaining(owner: Rec | undefined): number | undefined {
   const capacity = num(owner?.capacity);
   if (capacity === undefined) return undefined;
@@ -249,29 +239,19 @@ export function buildDesiredState(snapshot: ChannelSnapshot, _options: BuildOpti
         } as unknown as CohostTicket);
         const owner = ownerById.get(id);
         const left = remaining(owner);
-        // Hidden or disabled on the source event, or not shown by the channel: never on Flite.
-        const hide = disabled(owner) || (ct.status !== "live" && ct.status !== "sold-out");
         const live = ct.status === "live" && owner?.status !== "sold-out";
         const open = salesOn && live && left !== 0;
         tickets.push({
           ticketId: id,
           ticketUrn: `${eventUrn}/tickets/${id}`,
           fields: { ticketName: props.ticketName, ticketPrice: props.ticketPrice, description: props.description },
-          availability: hide ? "hide" : open ? "true" : "false",
+          availability: open ? "true" : "false",
           ...(left !== undefined ? { capacity: left } : {}),
         });
       } catch (error) {
         errors.push({ message: `ticket ${id}: ${error instanceof Error ? error.message : String(error)}`, ticketId: String(id) });
       }
     }
-    // A ticket already on Flite that the channel no longer sells (left out by the listing's ticket
-    // selection, or hidden on the source event) is hidden there. Only mapped ones: nothing hidden is created.
-    const sold = new Set((snapshot.channelTickets ?? []).map((ct) => str(ct.id)));
-    const gone = Object.entries(snapshot.mappings?.tickets ?? {})
-      .filter(([id, records]) => id && !sold.has(id) && Array.isArray(records) && records.length)
-      .map(([id]) => id)
-      .sort();
-    for (const id of gone) tickets.push({ ticketId: id, ticketUrn: `${eventUrn}/tickets/${id}`, fields: {}, availability: "hide" });
   } else if (mode === "hold") {
     for (const [id, owner] of ownerById) {
       if (!snapshot.mappings?.tickets?.[id]?.length) continue;
@@ -280,7 +260,7 @@ export function buildDesiredState(snapshot: ChannelSnapshot, _options: BuildOpti
         ticketId: id,
         ticketUrn: `${eventUrn}/tickets/${id}`,
         fields: {},
-        availability: disabled(owner) ? "hide" : owner.status === "live" && left !== 0 ? "true" : "false",
+        availability: owner.status === "live" && left !== 0 ? "true" : "false",
         ...(left !== undefined ? { capacity: left } : {}),
       });
     }

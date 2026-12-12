@@ -2,7 +2,6 @@ import type { ActionDefinition } from "@w6w/types";
 import type { FliteEventWithTickets, FliteTicket } from "@cohost/flite-types";
 import { FliteClient } from "../lib/client.ts";
 import {
-  type DesiredAvailability,
   type DesiredState,
   type DesiredTicket,
   connectionEnv,
@@ -144,7 +143,6 @@ export default {
       const want = byId.get(tp.ticketId)!;
       if (tp.fliteTicketId === undefined) {
         if (mode !== "publish") continue; // hold never creates
-        if (want.availability === "hide") continue; // a ticket the channel does not sell is never created
         await createTicket(client, desired, env, connectionId, eventId, want, out, attempt);
         continue;
       }
@@ -161,7 +159,8 @@ export default {
       }
     }
     if (mode === "publish") {
-      // A Flite ticket no desired ticket matches is one the channel does not sell: hidden, not shown as unavailable.
+      // A Flite ticket no desired ticket matches is one the channel no longer sells (its API left it out:
+      // deselected on the listing, or hidden/disabled on the event): hidden, never shown as unavailable.
       for (const have of remote.tickets ?? []) {
         if (matched.has(have._id) || have.availability === "hide") continue;
         await attempt("update-ticket", have._id, { availability: "hide" }, () =>
@@ -191,13 +190,17 @@ function diffEvent(want: Record<string, string>, remote: FliteEventWithTickets):
   return changed;
 }
 
+/** Flite ticket availability: "true" sells, "false" shows it unavailable, "hide" keeps it off the page. */
+type FliteAvailability = "true" | "false" | "hide";
+
 /**
- * Capacity clamped to what is already sold; price/name/description only when changed. A hidden ticket
- * stays hidden whatever its capacity, and hold (owner-only data, no ticket selection) never un-hides one.
+ * Capacity clamped to what is already sold; price/name/description only when changed. Hold (owner-only
+ * data, no ticket selection) never un-hides a ticket the sync hid; publish shows it again once the
+ * channel sells it again.
  */
 function ticketDiff(want: DesiredTicket, have: FliteTicket, mode: DesiredState["mode"]): Record<string, unknown> | undefined {
   const body: Record<string, unknown> = {};
-  let availability: DesiredAvailability = want.availability;
+  let availability: FliteAvailability = want.availability;
   if (mode === "hold" && have.availability === "hide") availability = "hide";
   if (want.capacity !== undefined) {
     if (want.capacity <= have.sold && availability !== "hide") availability = "false";
@@ -256,10 +259,7 @@ async function createPath(
   out.operations.push({ op: "create-event", target: eventId });
   // Registered first (the event, then its tickets); the digest is added below only if everything succeeded.
   const eventRegistration = out.registrations.push(registration(desired, env, connectionId, eventId)) - 1;
-  for (const want of desired.tickets) {
-    if (want.availability === "hide") continue; // a ticket the channel does not sell is never created
-    await createTicket(client, desired, env, connectionId, eventId, want, out, attempt);
-  }
+  for (const want of desired.tickets) await createTicket(client, desired, env, connectionId, eventId, want, out, attempt);
   const saved = out.errors.length === 0 && !flyerState.failed ? digestToSave(desired, undefined) : undefined;
   if (saved !== undefined) out.registrations[eventRegistration] = registration(desired, env, connectionId, eventId, undefined, saved);
   return out;
