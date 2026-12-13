@@ -92,6 +92,11 @@ skipped before any Flite request: `unchanged: true`, no operations, no registrat
 successful run (no errors, no flyer failure) the event registration carries the new `digest` label.
 Details in `docs/flite-sales-channel.md` (Sync digest).
 
+**Tickets not for sale.** A Flite ticket the channel does not sell (deselected, hidden, disabled, sold
+out, sales off) never stays on the Flite page. In `publish`, one nobody bought on Flite is deleted; one with
+Flite sales, or one Flite refuses to delete, is hidden. `hold` only hides. Details in
+`docs/flite-sales-channel.md` (Sync modes).
+
 Authentication endpoints (`partner-login`, `partner-refresh-token`, `partner-revoke-token`,
 `switch-organization-token`) are the connection's auth hooks, not actions.
 
