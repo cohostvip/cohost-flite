@@ -140,9 +140,17 @@ export function chooseEventMapping(records: MappingRecord[] | undefined): Mappin
   return choose(records ?? [], "event", () => true);
 }
 
-/** A ticket mapping counts only when its `labels.eventId` is the chosen Flite event. */
-export function chooseTicketMapping(records: MappingRecord[] | undefined, fliteEventId: string): MappingChoice {
-  return choose(records ?? [], "ticket", (r) => r.labels!.eventId === fliteEventId);
+/**
+ * A ticket mapping counts only when its `labels.eventId` is the chosen Flite event and, when the Flite
+ * event's live tickets are known (`present`), only when that Flite ticket still exists: the mapping of a
+ * deleted Flite ticket is kept but never chosen.
+ */
+export function chooseTicketMapping(
+  records: MappingRecord[] | undefined,
+  fliteEventId: string,
+  present?: { has(id: string): boolean },
+): MappingChoice {
+  return choose(records ?? [], "ticket", (r) => r.labels!.eventId === fliteEventId && (!present || present.has(r.labels!.id)));
 }
 
 export interface TicketPlan {
@@ -165,15 +173,18 @@ export interface MappingPlan {
   unusableEventMapping: boolean;
 }
 
-/** Resolve every Flite id from `desired.mappings` alone. */
-export function planMappings(desired: DesiredState): MappingPlan {
+/**
+ * Resolve every Flite id from `desired.mappings`. `present` (the Flite event's live ticket ids, once read)
+ * skips ticket mappings whose Flite ticket was deleted.
+ */
+export function planMappings(desired: DesiredState, present?: { has(id: string): boolean }): MappingPlan {
   const event = chooseEventMapping(desired.mappings?.event);
   const warnings = [...event.warnings];
   const tickets: TicketPlan[] = desired.tickets.map((t) => {
     if (event.id === undefined) {
       return { ticketId: t.ticketId, ticketUrn: t.ticketUrn, fliteTicketId: undefined, storedListingId: undefined };
     }
-    const choice = chooseTicketMapping(desired.mappings?.tickets?.[t.ticketId], event.id);
+    const choice = chooseTicketMapping(desired.mappings?.tickets?.[t.ticketId], event.id, present);
     warnings.push(...choice.warnings.map((w) => `ticket ${t.ticketId}: ${w}`));
     return {
       ticketId: t.ticketId,

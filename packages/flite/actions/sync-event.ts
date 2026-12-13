@@ -29,7 +29,7 @@ export default {
   resource: "event",
   idempotent: true,
   description:
-    "Reconcile a desired Flite event state against its durable URN mappings: create once, update, stop or reopen. Never deletes.",
+    "Reconcile a desired Flite event state against its durable URN mappings: create once, update, stop or reopen. A ticket the channel does not sell is deleted from Flite, or hidden when it has Flite sales or Flite refuses the delete.",
   params: [
     { key: "desired", label: "Desired state", type: "json", required: true },
   ],
@@ -137,19 +137,25 @@ export default {
     }
 
     const remoteTickets = new Map((remote.tickets ?? []).map((t) => [t._id, t]));
+    // Ticket mappings re-resolved against the tickets Flite still has: a deleted Flite ticket's mapping is skipped.
+    const live = planMappings(desired, remoteTickets);
+    out.warnings.splice(0, plan.warnings.length, ...live.warnings);
     const matched = new Set<string>();
     const byId = new Map(desired.tickets.map((t) => [t.ticketId, t]));
-    for (const tp of plan.tickets) {
+    for (const tp of live.tickets) {
       const want = byId.get(tp.ticketId)!;
-      if (tp.fliteTicketId === undefined) {
-        if (mode !== "publish") continue; // hold never creates
-        await createTicket(client, desired, env, connectionId, eventId, want, out, attempt);
+      const have = tp.fliteTicketId === undefined ? undefined : remoteTickets.get(tp.fliteTicketId);
+      if (!have) {
+        // Never mapped, or its Flite ticket was deleted: created only while the channel sells it (hold never creates).
+        if (mode === "publish" && want.availability === "true") {
+          await createTicket(client, desired, env, connectionId, eventId, want, out, attempt);
+        }
         continue;
       }
-      matched.add(tp.fliteTicketId);
-      const have = remoteTickets.get(tp.fliteTicketId);
-      if (!have) {
-        out.errors.push(`ticket ${tp.ticketId}: mapped Flite ticket ${tp.fliteTicketId} not found on event ${eventId}`);
+      matched.add(have._id);
+      // Not for sale and nobody bought it on Flite: deleted (hidden if Flite refuses). With Flite sales it is updated hidden.
+      if (mode === "publish" && !forSale(want, have) && !(have.sold > 0)) {
+        await retireTicket(client, eventId, have, out, attempt);
         continue;
       }
       const body = ticketDiff(want, have, mode);
@@ -160,15 +166,14 @@ export default {
     }
     if (mode === "publish") {
       // A Flite ticket no desired ticket matches is one the channel no longer sells (its API left it out:
-      // deselected on the listing, or hidden/disabled on the event): hidden, never shown as unavailable.
+      // deselected on the listing, or hidden/disabled on the event): deleted, or hidden, never shown as unavailable.
       for (const have of remote.tickets ?? []) {
-        if (matched.has(have._id) || have.availability === "hide") continue;
-        await attempt("update-ticket", have._id, { availability: "hide" }, () =>
-          client.updateTicket(ticketProperties({ eventId, ticketId: have._id, availability: "hide" })));
+        if (matched.has(have._id) || (have.availability === "hide" && have.sold > 0)) continue;
+        await retireTicket(client, eventId, have, out, attempt);
       }
     }
     const saved = out.errors.length === 0 && !flyerState.failed ? digestToSave(desired, plan.storedDigest) : undefined;
-    out.registrations.push(...relabelRegistrations(desired, env, connectionId, plan, saved));
+    out.registrations.push(...relabelRegistrations(desired, env, connectionId, live, saved));
     return out;
   },
 } satisfies ActionDefinition<SyncEventInput>;
@@ -190,20 +195,24 @@ function diffEvent(want: Record<string, string>, remote: FliteEventWithTickets):
   return changed;
 }
 
-/** Flite ticket availability: "true" sells, "false" shows it unavailable, "hide" keeps it off the page. */
+/** Flite ticket availability: "true" sells, "false" shows it sold out, "hide" keeps it off the page. */
 type FliteAvailability = "true" | "false" | "hide";
 
+/** The channel sells it and Flite has some left: anything else must not show on the Flite page. */
+function forSale(want: DesiredTicket, have: FliteTicket): boolean {
+  return want.availability === "true" && (want.capacity === undefined || want.capacity > have.sold);
+}
+
 /**
- * Capacity clamped to what is already sold; price/name/description only when changed. Hold (owner-only
- * data, no ticket selection) never un-hides a ticket the sync hid; publish shows it again once the
- * channel sells it again.
+ * Capacity clamped to what is already sold; price/name/description only when changed. A ticket that is
+ * not for sale is hidden, never shown sold out. Hold (owner-only data, no ticket selection) never un-hides
+ * a ticket the sync hid; publish shows it again once the channel sells it again.
  */
 function ticketDiff(want: DesiredTicket, have: FliteTicket, mode: DesiredState["mode"]): Record<string, unknown> | undefined {
   const body: Record<string, unknown> = {};
-  let availability: FliteAvailability = want.availability;
+  let availability: FliteAvailability = forSale(want, have) ? "true" : "hide";
   if (mode === "hold" && have.availability === "hide") availability = "hide";
   if (want.capacity !== undefined) {
-    if (want.capacity <= have.sold && availability !== "hide") availability = "false";
     const capacity = Math.max(want.capacity, have.sold);
     if (capacity !== have.capacity) body.capacity = capacity;
   }
@@ -213,6 +222,26 @@ function ticketDiff(want: DesiredTicket, have: FliteTicket, mode: DesiredState["
   if (f.ticketPrice !== undefined && Number(f.ticketPrice) !== have.ticketPrice) body.ticketPrice = f.ticketPrice;
   if (f.description !== undefined && f.description !== have.description) body.description = f.description;
   return Object.keys(body).length ? body : undefined;
+}
+
+/**
+ * Take a ticket the channel does not sell off the Flite page. Nobody bought it on Flite: deleted (Flite
+ * soft-deletes; the sync creates a new one if the channel sells it again). Flite sales, or Flite refusing
+ * the delete: hidden. Never left showing as sold out.
+ */
+async function retireTicket(client: FliteClient, eventId: string, have: FliteTicket, out: SyncOutput, attempt: Attempt) {
+  if (!(have.sold > 0)) {
+    try {
+      await client.deleteTicket(eventId, have._id);
+      out.operations.push({ op: "delete-ticket", target: have._id, detail: { ticketName: have.ticketName } });
+      return;
+    } catch (error) {
+      out.warnings.push(`delete-ticket ${have._id}: ${error instanceof Error ? error.message : String(error)}; hidden instead`);
+    }
+  }
+  if (have.availability === "hide") return;
+  await attempt("update-ticket", have._id, { availability: "hide" }, () =>
+    client.updateTicket(ticketProperties({ eventId, ticketId: have._id, availability: "hide" })));
 }
 
 async function createTicket(
