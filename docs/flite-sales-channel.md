@@ -2,7 +2,7 @@
 
 A Cohost company-owned, non-public API channel mirrors its events onto Flite. A four-root w6w workflow
 re-reads current Cohost truth on every trigger and reconciles Flite against it; a third root imports inbound Flite orders (see Orders) and a fourth, detached root backfills all orders on demand (see Order import (backfill)). It only ever creates,
-updates, stops and reopens. The only thing it deletes is a Flite ticket the channel does not sell and nobody bought on Flite (see Sync modes); events are never deleted.
+updates, stops and reopens. The only thing it deletes is a Flite ticket the channel does not sell and nobody bought on Flite (see Sync modes); one with Flite sales shows sold out. Events are never deleted.
 
 ## Pipeline
 
@@ -73,8 +73,8 @@ Mode comes from the owner `event.status` and the snapshot:
 | draft, ended, canceled, listing null, listing hidden, or `live` but not shown | `stop` |
 | `stop` or `hold` with no event mapping | `noop` (zero requests) |
 
-- `publish`: create (if unmapped) or update. Reads `/get-event-tickets-info` first. Sends `/update-event-properties` only for fields that differ. Reopens a remote ended event (`/update-event-end-toggle` ended=false). Uploads the flyer when Flite has none (`/update-event-flyer`, see Flyer). The channel API (`channelTickets`) returns only the tickets the channel sells, that is the live and sold-out tickets its listing selects. A Flite ticket is **not for sale** when no desired ticket matches it (the listing deselected it, or the event hid or disabled it), when the desired availability is "false" (sold out on Cohost, capacity 0, sales off), or when the desired capacity is at or below Flite's `sold`. A not-for-sale ticket never stays on the Flite page, not even as sold out: with `sold` 0 it is deleted (`/delete-ticket-partner`, a soft delete); if Flite refuses the delete it is hidden ("hide") with a warning; with Flite sales it is only ever hidden (a hidden ticket with sales is left alone). A not-for-sale ticket is never created. A mapped Flite ticket that no longer exists (deleted) is skipped: its mapping is kept but never chosen again, and once the channel sells the ticket again a new Flite ticket is created and mapped. A hidden ticket that the channel sells again is shown again.
-- `hold`: ticket capacity/availability updates only. No event update, end toggle, create or delete. A not-for-sale ticket is hidden ("hide", never "false"), and a ticket Flite has as "hide" stays hidden (hold has no ticket selection to go by).
+- `publish`: create (if unmapped) or update. Reads `/get-event-tickets-info` first. Sends `/update-event-properties` only for fields that differ. Reopens a remote ended event (`/update-event-end-toggle` ended=false). Uploads the flyer when Flite has none (`/update-event-flyer`, see Flyer). The channel API (`channelTickets`) returns only the tickets the channel sells, that is the live and sold-out tickets its listing selects. A Flite ticket is **not for sale** when no desired ticket matches it (the listing deselected it, or the event hid or disabled it), when the desired availability is "false" (sold out on Cohost, capacity 0, sales off), or when the desired capacity is at or below Flite's `sold`. A not-for-sale ticket with `sold` 0 is deleted (`/delete-ticket-partner`, a soft delete); if Flite refuses the delete it is hidden ("hide") with a warning. A not-for-sale ticket with Flite sales is never deleted or hidden: it shows sold out ("false"). A not-for-sale ticket is never created. A mapped Flite ticket that no longer exists (deleted) is skipped: its mapping is kept but never chosen again, and once the channel sells the ticket again a new Flite ticket is created and mapped. A hidden ticket that the channel sells again is shown again.
+- `hold`: ticket capacity/availability updates only. No event update, end toggle, create or delete. A not-for-sale ticket is hidden ("hide"), or sold out ("false") when it has Flite sales, and a ticket Flite has as "hide" stays hidden (hold has no ticket selection to go by).
 - `stop`: end toggle ended=true unless already ended, and availability "false" on each remote ticket not already "false" or "hide" (a hidden ticket stays hidden). No creates, no `/delete-*` calls, and no registrations except the event's `digest` label after a fully successful run.
 - An event-level conversion failure (no venue state/ZIP, no timezone) gives `event:null` plus an `errors` entry, and `sync-event` makes zero requests. Per-ticket problems (non-USD, donation) exclude that ticket and add an `errors` entry.
 - The Flite environment is the connection's: a `-staging` auth key targets the sandbox API, anything else production. There is no env variable or `expectedEnv` field.
@@ -116,7 +116,7 @@ Per desired ticket, joined to the owner ticket by id:
 
 The key is omitted when owner capacity is absent. Availability is "true" for a live ticket, and "false" if sold out, capacity is 0, or `channelEvent.salesEnabled === false`.
 
-Flite's own `capacity` is the total, including tickets it already sold. On update `sync-event` sends `max(desired, remote.sold)`, with availability "hide" when desired ≤ remote.sold (in `hold`, a "hide" ticket stays "hide"). Flite never shrinks below what it has already sold.
+Flite's own `capacity` is the total, including tickets it already sold. On update `sync-event` sends `max(desired, remote.sold)`, with availability "false" (sold out) when desired ≤ remote.sold (in `hold`, a "hide" ticket stays "hide"). Flite never shrinks below what it has already sold.
 
 ## Residual first-publish race
 

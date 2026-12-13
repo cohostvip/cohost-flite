@@ -93,8 +93,8 @@ successful run (no errors, no flyer failure) the event registration carries the 
 Details in `docs/flite-sales-channel.md` (Sync digest).
 
 **Tickets not for sale.** A Flite ticket the channel does not sell (deselected, hidden, disabled, sold
-out, sales off) never stays on the Flite page. In `publish`, one nobody bought on Flite is deleted; one with
-Flite sales, or one Flite refuses to delete, is hidden. `hold` only hides. Details in
+out, sales off): with no Flite sales it is deleted in `publish` (hidden if Flite refuses; `hold` only
+hides); with Flite sales it is never deleted or hidden, it shows sold out. Details in
 `docs/flite-sales-channel.md` (Sync modes).
 
 Authentication endpoints (`partner-login`, `partner-refresh-token`, `partner-revoke-token`,
